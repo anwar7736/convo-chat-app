@@ -63,6 +63,7 @@ const Messages = () => {
   // Stay at the newest message: on new messages, and while photos/videos above it finish loading
   // (each one makes the list taller). Someone who scrolled up to read older messages is left alone.
   const stickToBottomRef = useRef(true);
+  const ownScrollUntilRef = useRef(0); // while our own animated scroll runs, its scroll events do not mean "the person scrolled up"
   const lastCountRef = useRef(0);
   const [showJump, setShowJump] = useState(false); // the ↓ button, shown once scrolled up
   const [unseen, setUnseen] = useState(0);         // messages that arrived while scrolled up
@@ -143,7 +144,11 @@ const Messages = () => {
     const firstLoad = lastCountRef.current === 0;
     lastCountRef.current = count;
     if (firstLoad || (added > 0 && stickToBottomRef.current)) {
-      el.scrollTo({ top: el.scrollHeight, behavior: firstLoad ? "auto" : "smooth" });
+      // a long animated scroll gets cut short when more rows (call logs, photos) appear meanwhile, so only a message or
+      // two scrolls smoothly; anything bigger jumps straight to the bottom
+      const smooth = !firstLoad && added <= 2;
+      if (smooth) ownScrollUntilRef.current = Date.now() + 700;
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
       stickToBottomRef.current = true;
       if (firstLoad) {
         // catch images that load after the initial instant scroll
@@ -182,8 +187,8 @@ const Messages = () => {
     if (!el) return;
     const onScroll = () => {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-      stickToBottomRef.current = distance < 160;
-      setShowJump(distance > 300);
+      if (Date.now() >= ownScrollUntilRef.current) stickToBottomRef.current = distance < 160;
+      setShowJump(distance > 300 && Date.now() >= ownScrollUntilRef.current);
       if (distance < 160) setUnseen(0);
       if (el.scrollTop < 120 && hasOlderRef.current) loadOlderRef.current();
     };
@@ -198,11 +203,25 @@ const Messages = () => {
       })
       : null;
     keepBottomOnResize?.observe(el);
+    // rows added or growing after the first scroll (many call logs, photos) must not leave the end out of view
+    let growthFrame = 0;
+    const keepBottomOnGrowth = typeof MutationObserver === "function"
+      ? new MutationObserver(() => {
+        if (growthFrame) return;
+        growthFrame = requestAnimationFrame(() => {
+          growthFrame = 0;
+          if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+        });
+      })
+      : null;
+    keepBottomOnGrowth?.observe(el, { childList: true, subtree: true });
     el.addEventListener("scroll", onScroll, { passive: true });
     el.addEventListener("load", onMediaLoad, true); // img load events do not bubble: capture them
     el.addEventListener("loadedmetadata", onMediaLoad, true);
     return () => {
       keepBottomOnResize?.disconnect();
+      keepBottomOnGrowth?.disconnect();
+      if (growthFrame) cancelAnimationFrame(growthFrame);
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("load", onMediaLoad, true);
       el.removeEventListener("loadedmetadata", onMediaLoad, true);

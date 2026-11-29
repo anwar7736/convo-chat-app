@@ -480,6 +480,28 @@ export default function CallControls({ conversation: conversationProp, currentUs
     microphones.find((d) => defaultInput?.groupId && d.groupId === defaultInput.groupId)?.deviceId ||
     microphones[0]?.deviceId || "";
   const selectedMicKind = audioDeviceKind(microphones.find((d) => d.deviceId === selectedMicId)?.label);
+  // one device per kind (the phone lists the same speaker/earpiece/headset more than once at times); with only the
+  // phone's own speaker and earpiece the Audio button just toggles between them, with more it opens the list
+  const routeByKind = {};
+  for (const device of microphones) {
+    const kind = audioDeviceKind(device.label);
+    if (kind !== "other" && !routeByKind[kind]) routeByKind[kind] = device;
+  }
+  const routeKinds = Object.keys(routeByKind);
+  const twoWayAudio = routeKinds.length === 2 && Boolean(routeByKind.speaker && routeByKind.earpiece);
+
+  // a call does not start on the loudspeaker: voice calls begin at the ear (like WhatsApp), video calls on the speaker;
+  // when Bluetooth or headphones are connected the phone / the Bluetooth rule below decides instead
+  const defaultRouteCallRef = useRef("");
+  useEffect(() => {
+    if (!call?.callId || defaultRouteCallRef.current === call.callId || !localStreamRef.current) return;
+    if (routeByKind.bluetooth || routeByKind.headset) { defaultRouteCallRef.current = call.callId; return; }
+    if (!routeByKind.speaker && !routeByKind.earpiece) return; // a computer: nothing to choose
+    const wanted = routeByKind[call.isVideo ? "speaker" : "earpiece"];
+    if (!wanted) return;
+    defaultRouteCallRef.current = call.callId;
+    if (wanted.deviceId !== selectedMicId) changeAudioInput(wanted.deviceId, true);
+  }, [call?.callId, call?.status, call?.isVideo, audioDevices]); // eslint-disable-line react-hooks/exhaustive-deps
   const audioKindIcon = (kind) => kind === "bluetooth" ? FiBluetooth
     : kind === "headset" ? FiHeadphones
       : kind === "earpiece" ? FiSmartphone
@@ -2040,23 +2062,34 @@ export default function CallControls({ conversation: conversationProp, currentUs
                     <div className="call-action call-audio-action" ref={audioMenuRef}>
                       <button
                         type="button"
-                        className={`call-round ${audioMenuOpen || selectedMicKind === "bluetooth" || selectedMicKind === "headset" ? "is-on" : ""}`}
-                        onClick={() => setAudioMenuOpen((open) => !open)}
-                        aria-label="Choose audio output"
-                        aria-expanded={audioMenuOpen}
-                        aria-haspopup="menu"
-                        title="Audio output"
+                        className={`call-round ${twoWayAudio
+                          ? selectedMicKind === "speaker" ? "is-on" : ""
+                          : audioMenuOpen || selectedMicKind === "bluetooth" || selectedMicKind === "headset" ? "is-on" : ""}`}
+                        onClick={() => {
+                          if (twoWayAudio) {
+                            // only the phone's speaker and earpiece: a tap switches between them, no list
+                            const next = selectedMicKind === "speaker" ? routeByKind.earpiece : routeByKind.speaker;
+                            if (next) changeAudioInput(next.deviceId);
+                          } else {
+                            setAudioMenuOpen((open) => !open);
+                          }
+                        }}
+                        aria-label={twoWayAudio ? "Speaker" : "Choose audio output"}
+                        aria-pressed={twoWayAudio ? selectedMicKind === "speaker" : undefined}
+                        aria-expanded={twoWayAudio ? undefined : audioMenuOpen}
+                        aria-haspopup={twoWayAudio ? undefined : "menu"}
+                        title={twoWayAudio ? "Speaker" : "Audio output"}
                       >
                         {(() => {
-                          const KindIcon = audioKindIcon(selectedMicKind);
+                          const KindIcon = twoWayAudio ? FiVolume2 : audioKindIcon(selectedMicKind);
                           return <KindIcon />;
                         })()}
                       </button>
-                      <span>Audio</span>
-                      {audioMenuOpen && (
+                      <span>{twoWayAudio ? "Speaker" : AUDIO_KIND_NAME[selectedMicKind] || "Audio"}</span>
+                      {audioMenuOpen && !twoWayAudio && (
                         <div className="call-audio-menu" role="menu" aria-label="Audio device">
                           {microphones.length === 0 && <p className="call-audio-empty">No audio devices found.</p>}
-                          {microphones.map((device, index) => {
+                          {(routeKinds.length ? routeKinds.map((kind) => routeByKind[kind]) : microphones).map((device, index) => {
                             const kind = audioDeviceKind(device.label);
                             const Icon = audioKindIcon(kind);
                             const selected = device.deviceId === selectedMicId;

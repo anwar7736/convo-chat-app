@@ -85,7 +85,12 @@ export async function GET(request) {
     },
     { $addToSet: { readBy: userObjectId } }
   );
-  const data = await callLogSchema.find(query).sort({ startedAt: -1 }).limit(conversationId ? 100 : 50).lean();
+  // the Calls tab asks for a bigger newest-first window as the person scrolls (`limit`, up to 300)
+  const requestedLimit = Number(searchParams.get("limit"));
+  const pageLimit = Number.isInteger(requestedLimit) && requestedLimit >= 1 && requestedLimit <= 300
+    ? requestedLimit
+    : conversationId ? 100 : 50;
+  const data = await callLogSchema.find(query).sort({ startedAt: -1 }).limit(pageLimit).lean();
   const withNames = searchParams.get("with_names") === "1";
   let enriched = data.map((log) => viewCallLog(log, userId));
   if (withNames && !conversationId) {
@@ -123,6 +128,7 @@ export async function GET(request) {
   return NextResponse.json({
     success: true,
     data: enriched,
+    has_more: data.length === pageLimit,
     callsMarkedRead: readResult.modifiedCount > 0,
   });
 }

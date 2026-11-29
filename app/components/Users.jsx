@@ -18,6 +18,7 @@ import { toast } from "sonner";
 import { UserContext } from "../contexts/UserContext";
 import { MessageContext } from "../contexts/MessageContext";
 import { activityFormat, getImageURL, loadConversationTimeline, readConversationCache, socket_connection } from "../helpers/helper";
+import useLoadMore from "../helpers/useLoadMore";
 import { draftKey, getAllDrafts } from "../helpers/drafts";
 import { UserListContext } from "../contexts/UserListContext";
 
@@ -93,16 +94,9 @@ const Users = ({ activeUsers, activityNow, isLoading, setConversationLoading, sh
   // reset pagination when switching tabs
   useEffect(() => { setVisibleCount(10); }, [showArchived]);
 
-  // infinite scroll
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting) setVisibleCount((n) => n + 10);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visibleCount, showArchived, (users || []).length]);
+  // load the next 10 when the end of the list is near (scroll based; a "Load more" button is also shown)
+  const totalInTab = (users || []).filter((item) => Boolean(item?.archived) === showArchived).length;
+  useLoadMore(sentinelRef, visibleCount < totalInTab, () => setVisibleCount((n) => n + 10), `${visibleCount}:${totalInTab}:${showArchived}`);
 
   useEffect(() => {
     if (!menuFor) return;
@@ -399,7 +393,15 @@ const Users = ({ activeUsers, activityNow, isLoading, setConversationLoading, sh
         )
       )}
       {visibleCount < visibleUsers.length && (
-        <div ref={sentinelRef} className="h-2" />
+        <div ref={sentinelRef} className="flex justify-center py-3">
+          <button
+            type="button"
+            className="rounded-full border border-[#263248] bg-[#111827] px-4 py-1.5 text-xs text-[#c7d2e3]"
+            onClick={() => setVisibleCount((n) => n + 10)}
+          >
+            Load more
+          </button>
+        </div>
       )}
     </div>
   );

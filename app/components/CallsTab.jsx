@@ -6,6 +6,7 @@ import { UserContext } from "../contexts/UserContext";
 import { MessageContext } from "../contexts/MessageContext";
 import { UserListContext } from "../contexts/UserListContext";
 import { getImageURL, loadConversationTimeline, readConversationCache, readListCache, writeListCache } from "../helpers/helper";
+import useLoadMore from "../helpers/useLoadMore";
 import { toast } from "sonner";
 
 // Format startedAt into "Today, 5:14 AM" / "Yesterday, 10:39 PM" / "Mon, 5:14 AM"
@@ -31,21 +32,41 @@ export default function CallsTab({ setConversationLoading, onOpenConversation })
   const [logs, setLogs] = useState(() => (authUser?._id ? readListCache("calls", authUser._id) : null) || []);
   const [loading, setLoading] = useState(() => !(authUser?._id && readListCache("calls", authUser._id)?.length));
   const [search, setSearch] = useState("");
-  const [visibleCount, setVisibleCount] = useState(10);
   const requestIdRef = useRef(0);
   const sentinelRef = useRef(null);
+  // the newest PAGE_SIZE calls first; scrolling to the end asks for the next PAGE_SIZE (a bigger newest-first window)
+  const PAGE_SIZE = 20;
+  const limitRef = useRef(PAGE_SIZE);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
 
   const fetchLogs = useCallback(async () => {
     try {
-      const res = await fetch("/api/calls/history?with_names=1");
+      const res = await fetch(`/api/calls/history?with_names=1&limit=${limitRef.current}`);
       const result = await res.json();
       if (result.success) {
         setLogs(result.data || []);
-        if (authUser?._id) writeListCache("calls", authUser._id, result.data || []);
+        setHasMore(Boolean(result.has_more));
+        if (authUser?._id) writeListCache("calls", authUser._id, (result.data || []).slice(0, PAGE_SIZE));
       }
     } catch {}
     setLoading(false);
   }, [authUser?._id]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    limitRef.current = Math.min(300, limitRef.current + PAGE_SIZE);
+    try {
+      await fetchLogs();
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [fetchLogs]);
+  useLoadMore(sentinelRef, hasMore && !loadingMore, loadMore, logs.length);
 
   useEffect(() => {
     fetchLogs();
@@ -57,20 +78,6 @@ export default function CallsTab({ setConversationLoading, onOpenConversation })
     window.addEventListener("chat:refresh-call-logs", onRefresh);
     return () => window.removeEventListener("chat:refresh-call-logs", onRefresh);
   }, [fetchLogs]);
-
-  // reset visible count when search changes
-  useEffect(() => { setVisibleCount(10); }, [search]);
-
-  // infinite scroll sentinel
-  useEffect(() => {
-    const el = sentinelRef.current;
-    if (!el) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries[0].isIntersecting) setVisibleCount((n) => n + 10);
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [visibleCount, logs.length, search]);
 
   // group consecutive calls with the same person into one row (count badge)
   const grouped = (() => {
@@ -196,7 +203,7 @@ export default function CallsTab({ setConversationLoading, onOpenConversation })
             {search ? "No calls found." : "No recent calls."}
           </p>
         ) : (
-          grouped.slice(0, visibleCount).map((log) => {
+          grouped.map((log) => {
             const outgoing = String(log.callerId) === String(authUser?._id);
             const isMissed = log.status === "no-answer" && !outgoing;
             const CallIcon = isMissed ? FiPhoneMissed : log.isVideo ? FiVideo : outgoing ? FiPhoneOutgoing : FiPhoneIncoming;
@@ -247,8 +254,17 @@ export default function CallsTab({ setConversationLoading, onOpenConversation })
             );
           })
         )}
-        {visibleCount < grouped.length && (
-          <div ref={sentinelRef} className="h-2" />
+        {hasMore && (
+          <div ref={sentinelRef} className="flex justify-center py-3">
+            <button
+              type="button"
+              className="rounded-full border border-[#263248] bg-[#111827] px-4 py-1.5 text-xs text-[#c7d2e3] disabled:opacity-60"
+              onClick={loadMore}
+              disabled={loadingMore}
+            >
+              {loadingMore ? "Loading…" : "Load more"}
+            </button>
+          </div>
         )}
       </div>
     </div>

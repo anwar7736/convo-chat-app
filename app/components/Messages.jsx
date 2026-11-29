@@ -64,6 +64,10 @@ const Messages = () => {
   // (each one makes the list taller). Someone who scrolled up to read older messages is left alone.
   const stickToBottomRef = useRef(true);
   const ownScrollUntilRef = useRef(0); // while our own animated scroll runs, its scroll events do not mean "the person scrolled up"
+  // For a moment after a chat opens (or the keyboard opens) the list is held at its end on every frame: rows, photos and
+  // the keyboard settle at different times, and a single scroll to the bottom can land short of the final end. The person
+  // touching or wheeling the list lets go at once.
+  const pinBottomRef = useRef(() => {});
   const lastCountRef = useRef(0);
   const [showJump, setShowJump] = useState(false); // the ↓ button, shown once scrolled up
   const [unseen, setUnseen] = useState(0);         // messages that arrived while scrolled up
@@ -151,7 +155,8 @@ const Messages = () => {
       el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
       stickToBottomRef.current = true;
       if (firstLoad) {
-        // catch images that load after the initial instant scroll
+        // catch images, call logs and the keyboard that settle after the initial instant scroll
+        pinBottomRef.current(2800);
         [150, 400, 900, 1800].forEach((ms) =>
           setTimeout(() => { if (stickToBottomRef.current) el.scrollTop = el.scrollHeight; }, ms)
         );
@@ -197,11 +202,35 @@ const Messages = () => {
     };
     // the keyboard opening (the input is focused when a chat opens) shrinks this list: stay at the newest message
     // instead of leaving it hidden behind the keyboard
+    let pinFrame = 0;
+    let pinUntil = 0;
+    let letGo = false;
+    const pinTick = () => {
+      pinFrame = 0;
+      if (letGo || Date.now() > pinUntil) return;
+      el.scrollTop = el.scrollHeight;
+      pinFrame = requestAnimationFrame(pinTick);
+    };
+    pinBottomRef.current = (ms = 1500) => {
+      letGo = false;
+      stickToBottomRef.current = true;
+      pinUntil = Math.max(pinUntil, Date.now() + ms);
+      if (!pinFrame) pinFrame = requestAnimationFrame(pinTick);
+    };
+    const letGoNow = () => { letGo = true; };
+    el.addEventListener("touchstart", letGoNow, { passive: true });
+    el.addEventListener("wheel", letGoNow, { passive: true });
+    el.addEventListener("pointerdown", letGoNow, { passive: true });
     const keepBottomOnResize = typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
-        if (stickToBottomRef.current) el.scrollTop = el.scrollHeight;
+        if (stickToBottomRef.current) {
+          el.scrollTop = el.scrollHeight;
+          pinBottomRef.current(1200); // the keyboard animates over several frames
+        }
       })
       : null;
+    const onViewportChange = () => { if (stickToBottomRef.current) pinBottomRef.current(1500); };
+    window.visualViewport?.addEventListener("resize", onViewportChange);
     keepBottomOnResize?.observe(el);
     // rows added or growing after the first scroll (many call logs, photos) must not leave the end out of view
     let growthFrame = 0;
@@ -222,6 +251,11 @@ const Messages = () => {
       keepBottomOnResize?.disconnect();
       keepBottomOnGrowth?.disconnect();
       if (growthFrame) cancelAnimationFrame(growthFrame);
+      if (pinFrame) cancelAnimationFrame(pinFrame);
+      el.removeEventListener("touchstart", letGoNow);
+      el.removeEventListener("wheel", letGoNow);
+      el.removeEventListener("pointerdown", letGoNow);
+      window.visualViewport?.removeEventListener("resize", onViewportChange);
       el.removeEventListener("scroll", onScroll);
       el.removeEventListener("load", onMediaLoad, true);
       el.removeEventListener("loadedmetadata", onMediaLoad, true);

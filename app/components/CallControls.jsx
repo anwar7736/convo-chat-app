@@ -153,10 +153,14 @@ function detectAudioRoutes(devices) {
 // what a microphone/output device is, from its label: drives the list rows and the Audio button's icon
 function audioDeviceKind(label) {
   const text = label || "";
-  if (/bluetooth|airpods|buds/i.test(text)) return "bluetooth";
+  if (/bluetooth|airpods|buds|\bbt\b|hands-?free|a2dp/i.test(text)) return "bluetooth";
   if (/earpiece|receiver/i.test(text)) return "earpiece";
   if (/wired|headphone|earphone|usb|headset/i.test(text)) return "headset";
   if (/speaker/i.test(text)) return "speaker";
+  // On Android the phone's own devices have plain names (Speakerphone, earpiece, microphone); a device with any other
+  // name is a Bluetooth accessory that the phone lists under its product name (e.g. "Rockerz 255")
+  if (text && typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent) &&
+    !/mic|default|communications|built-?in|internal|handset|phone|line|array|camera/i.test(text)) return "bluetooth";
   return "other";
 }
 const AUDIO_KIND_NAME = { bluetooth: "Bluetooth", earpiece: "Earpiece", headset: "Headphones", speaker: "Speaker" };
@@ -355,39 +359,36 @@ export default function CallControls({ conversation: conversationProp, currentUs
   useEffect(() => {
     if (!call) return;
     let active = true;
+    let lastSignature = "";
     const refreshDevices = async () => {
       try {
         const devices = await navigator.mediaDevices?.enumerateDevices?.();
-        if (active && devices) {
-          setAudioDevices(devices.filter((device) => device.kind === "audioinput" || device.kind === "audiooutput"));
-        }
+        if (!active || !devices) return;
+        const audio = devices.filter((device) => device.kind === "audioinput" || device.kind === "audiooutput");
+        // only a real change updates the list (this runs often)
+        const signature = audio.map((d) => `${d.kind}:${d.deviceId}:${d.label}`).join("|");
+        if (signature === lastSignature) return;
+        lastSignature = signature;
+        setAudioDevices(audio);
       } catch (error) {
         console.error("Unable to enumerate audio devices:", error);
       }
     };
     refreshDevices();
     navigator.mediaDevices?.addEventListener?.("devicechange", refreshDevices);
+    // phones do not always announce a headset being connected or removed: look again every couple of seconds, and
+    // whenever the app comes back to the front
+    const poll = setInterval(refreshDevices, 2000);
+    document.addEventListener("visibilitychange", refreshDevices);
+    window.addEventListener("focus", refreshDevices);
     return () => {
       active = false;
+      clearInterval(poll);
       navigator.mediaDevices?.removeEventListener?.("devicechange", refreshDevices);
+      document.removeEventListener("visibilitychange", refreshDevices);
+      window.removeEventListener("focus", refreshDevices);
     };
-  }, [call]);
-
-  // the Audio button follows what is plugged in: Bluetooth or wired headphones when connected (also if already
-  // present at call start), back to the speaker when they are removed. Android lists these under inputs as well as
-  // outputs, so every device label is checked; the built-in "Headset earpiece" is the phone's own earpiece, not a headset.
-  const prevRouteKeyRef = useRef("speaker");
-  useEffect(() => {
-    if (!call) { prevRouteKeyRef.current = "speaker"; return; }
-    // the one list is the microphones: a Bluetooth microphone that appears is chosen for you (the phone then sends the
-    // sound to the same headset); when it goes away the default microphone comes back
-    const btMic = audioDevices.find((d) => d.kind === "audioinput" && audioDeviceKind(d.label) === "bluetooth");
-    const key = btMic ? "bluetooth" : "default";
-    if (key === prevRouteKeyRef.current) return;
-    prevRouteKeyRef.current = key;
-    if (btMic) changeAudioInput(btMic.deviceId, true);
-    else if (audioInputId) changeAudioInput("", true);
-  }, [audioDevices, call?.callId]);
+  }, [call?.callId]);
 
   useEffect(() => {
     if (!audioMenuOpen) return;
@@ -490,18 +491,43 @@ export default function CallControls({ conversation: conversationProp, currentUs
   const routeKinds = Object.keys(routeByKind);
   const twoWayAudio = routeKinds.length === 2 && Boolean(routeByKind.speaker && routeByKind.earpiece);
 
-  // a call does not start on the loudspeaker: voice calls begin at the ear (like WhatsApp), video calls on the speaker;
-  // when Bluetooth or headphones are connected the phone / the Bluetooth rule below decides instead
-  const defaultRouteCallRef = useRef("");
+  // Where the sound goes, decided by what is connected (re-decided whenever that changes):
+  //  - Bluetooth connected: Bluetooth (also when it is connected mid-call; when it is removed the rule below applies again)
+  //  - wired headphones: left to the phone
+  //  - otherwise: a voice call at the ear (like WhatsApp), a video call on the speaker, from the start and also when a
+  //    voice call becomes a video call.
+  // The phone sometimes re-routes by itself a moment after (the camera starting, a headset being unplugged), so the
+  // choice is checked again a few times in the following seconds, unless the person picked something themselves.
+  const routeSignature = `${routeByKind.bluetooth?.deviceId || ""}|${routeByKind.headset ? 1 : 0}|${routeByKind.speaker?.deviceId || ""}|${routeByKind.earpiece?.deviceId || ""}`;
+  const lastRouteSigRef = useRef("");
+  const manualRouteAtRef = useRef(0);
+  const routeTimersRef = useRef([]); // not cleared by every re-render: the re-checks must outlive status changes
   useEffect(() => {
-    if (!call?.callId || defaultRouteCallRef.current === call.callId || !localStreamRef.current) return;
-    if (routeByKind.bluetooth || routeByKind.headset) { defaultRouteCallRef.current = call.callId; return; }
-    if (!routeByKind.speaker && !routeByKind.earpiece) return; // a computer: nothing to choose
-    const wanted = routeByKind[call.isVideo ? "speaker" : "earpiece"];
+    if (!call?.callId) {
+      lastRouteSigRef.current = "";
+      routeTimersRef.current.forEach(clearTimeout);
+      routeTimersRef.current = [];
+      return;
+    }
+    if (!localStreamRef.current) return;
+    const bluetooth = routeByKind.bluetooth;
+    const wired = Boolean(routeByKind.headset);
+    if (!bluetooth && !wired && !routeByKind.speaker && !routeByKind.earpiece) return; // a computer: nothing to choose
+    const sig = `${call.callId}|${call.isVideo ? 1 : 0}|${routeSignature}`;
+    if (sig === lastRouteSigRef.current) return;
+    lastRouteSigRef.current = sig;
+    const wanted = bluetooth || (wired ? null : routeByKind[call.isVideo ? "speaker" : "earpiece"]);
     if (!wanted) return;
-    defaultRouteCallRef.current = call.callId;
-    if (wanted.deviceId !== selectedMicId) changeAudioInput(wanted.deviceId, true);
-  }, [call?.callId, call?.status, call?.isVideo, audioDevices]); // eslint-disable-line react-hooks/exhaustive-deps
+    const appliedAt = Date.now();
+    const currentDeviceId = () => localStreamRef.current?.getAudioTracks?.()[0]?.getSettings?.().deviceId;
+    const apply = () => {
+      if (manualRouteAtRef.current > appliedAt) return; // the person chose; leave it
+      if (currentDeviceId() !== wanted.deviceId) changeAudioInput(wanted.deviceId, true);
+    };
+    routeTimersRef.current.forEach(clearTimeout);
+    apply();
+    routeTimersRef.current = [900, 2200, 4500].map((ms) => setTimeout(apply, ms));
+  }, [call?.callId, call?.status, call?.isVideo, routeSignature]); // eslint-disable-line react-hooks/exhaustive-deps
   const audioKindIcon = (kind) => kind === "bluetooth" ? FiBluetooth
     : kind === "headset" ? FiHeadphones
       : kind === "earpiece" ? FiSmartphone
@@ -2069,6 +2095,7 @@ export default function CallControls({ conversation: conversationProp, currentUs
                           if (twoWayAudio) {
                             // only the phone's speaker and earpiece: a tap switches between them, no list
                             const next = selectedMicKind === "speaker" ? routeByKind.earpiece : routeByKind.speaker;
+                            manualRouteAtRef.current = Date.now();
                             if (next) changeAudioInput(next.deviceId);
                           } else {
                             setAudioMenuOpen((open) => !open);
@@ -2101,6 +2128,7 @@ export default function CallControls({ conversation: conversationProp, currentUs
                                 aria-checked={selected}
                                 className={selected ? "is-selected" : ""}
                                 onClick={() => {
+                                  manualRouteAtRef.current = Date.now();
                                   changeAudioInput(device.deviceId);
                                   setAudioMenuOpen(false);
                                 }}

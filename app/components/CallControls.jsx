@@ -4,7 +4,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FaVideo } from "react-icons/fa";
 import { FiUserPlus } from "react-icons/fi";
-import useBackToClose from "../helpers/useBackToClose";
+import useBackToClose, { afterHistorySettles, dropHistoryEntry } from "../helpers/useBackToClose";
 import { FiArrowLeft, FiBluetooth, FiCheck, FiHeadphones, FiMic, FiMicOff, FiPhone, FiPhoneOff, FiRefreshCw, FiSmartphone, FiVideo, FiVideoOff, FiVolume2 } from "react-icons/fi";
 import { MdAddIcCall } from "react-icons/md";
 import { toast } from "sonner";
@@ -1738,7 +1738,12 @@ export default function CallControls({ conversation: conversationProp, currentUs
   const callScreenOpen = Boolean(call) && !callMinimized;
   useEffect(() => {
     if (!callScreenOpen) return;
-    window.history.pushState({ ...(window.history.state || {}), callScreen: true }, "", window.location.href);
+    // wait for any history.back() still on its way (the tab layer closing when a chat opens), or it would pop this entry
+    let cancelled = false;
+    const cancelWait = afterHistorySettles(() => {
+      if (cancelled) return;
+      window.history.pushState({ ...(window.history.state || {}), callScreen: true }, "", window.location.href);
+    });
     const onPop = () => {
       // several listeners share the one "ignore" flag and the page's own listener (registered first) clears it before
       // this one runs, so a dialog above the call screen closing used to minimize the call; a history.back() still
@@ -1749,12 +1754,11 @@ export default function CallControls({ conversation: conversationProp, currentUs
     };
     window.addEventListener("popstate", onPop);
     return () => {
+      cancelled = true;
+      cancelWait();
       window.removeEventListener("popstate", onPop);
       // closed another way (on-screen ←, call ended): drop our history entry without the app reacting to it
-      if (window.history.state?.callScreen) {
-        window.__convoIgnoreNextPop = true;
-        window.history.back();
-      }
+      if (window.history.state?.callScreen) dropHistoryEntry();
     };
   }, [callScreenOpen]);
   // when the full call screen goes away (minimized, ended, phone Back) the chat list goes to the bottom

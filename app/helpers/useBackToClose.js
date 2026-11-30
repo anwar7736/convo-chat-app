@@ -4,16 +4,32 @@ import { useEffect, useRef } from "react";
 // dropped has to wait until that traversal has finished, or the new entry gets popped instead.
 export function dropHistoryEntry() {
   window.__convoIgnoreNextPop = true;
+  window.__convoIgnoreAt = Date.now();
+  window.__convoBackCount = (window.__convoBackCount || 0) + 1; // several drops can be on their way at once
   window.__convoBackPending = true;
-  const settle = () => {
-    window.__convoBackPending = false;
-    window.removeEventListener("popstate", settle);
-    (window.__convoAfterBack || []).splice(0).forEach((fn) => fn());
+  let settled = false;
+  const settle = (timedOut) => {
+    if (settled) return;
+    settled = true;
+    window.removeEventListener("popstate", onPop);
+    window.__convoBackCount = Math.max(0, (window.__convoBackCount || 1) - 1);
+    window.__convoBackPending = window.__convoBackCount > 0;
+    // no popstate ever came: the "ignore" must not stay behind to swallow a real Back press later
+    if (timedOut === true && !window.__convoBackPending) window.__convoIgnoreNextPop = false;
+    if (!window.__convoBackPending) (window.__convoAfterBack || []).splice(0).forEach((fn) => fn());
   };
-  window.addEventListener("popstate", settle);
+  const onPop = () => settle(false);
+  window.addEventListener("popstate", onPop);
   window.history.back();
   // if no popstate ever arrives, do not block later pushes forever
-  setTimeout(() => { if (window.__convoBackPending) settle(); }, 500);
+  setTimeout(() => settle(true), 500);
+}
+
+// An "ignore" left by dropHistoryEntry counts only briefly and only once: the popstate of that history.back().
+export function consumeIgnoredPop() {
+  if (!window.__convoIgnoreNextPop) return false;
+  window.__convoIgnoreNextPop = false;
+  return Date.now() - (window.__convoIgnoreAt || 0) < 800;
 }
 
 export function afterHistorySettles(fn) {
@@ -48,6 +64,9 @@ export default function useBackToClose(isOpen, onClose) {
       window.history.pushState({ ...(window.history.state || {}), dialogDepth: depth }, "", window.location.href);
     });
     const onPop = () => {
+      // a Back that only removes another layer's history entry (a call screen or dialog closing above this one) is
+      // not a press of the Back button: it must not close this layer too
+      if (window.__convoBackPending) return;
       if (stack[stack.length - 1] === me) closeRef.current?.();
     };
     window.addEventListener("popstate", onPop);

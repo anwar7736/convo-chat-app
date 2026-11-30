@@ -24,7 +24,7 @@ import {
   writeListCache,
 } from "./helpers/helper";
 import { draftKey, getDraft, setDraft } from "./helpers/drafts";
-import useBackToClose, { afterHistorySettles, dropHistoryEntry } from "./helpers/useBackToClose";
+import useBackToClose, { afterHistorySettles, consumeIgnoredPop, dropHistoryEntry } from "./helpers/useBackToClose";
 let socket = socket_connection();
 
 // must match the upload route (Vercel accepts request bodies up to about 4.5 MB)
@@ -104,6 +104,8 @@ const Home = () => {
   const emojiRef = useRef(null);
   const userListRequestRef = useRef(0);
   const allowAppExitRef = useRef(false);
+  const exitOpenRef = useRef(false);
+  exitOpenRef.current = exitConfirmationOpen;
   const typingTimerRef = useRef(null);
   const typingActiveRef = useRef(false);
   const typingUsersTimersRef = useRef(new Map());
@@ -330,13 +332,17 @@ const Home = () => {
 
     const handleBack = (event) => {
       // the call screen handles this Back itself (back to the chat), or removed its own history entry
-      if (window.__convoIgnoreNextPop) {
-        window.__convoIgnoreNextPop = false;
-        return;
-      }
+      if (consumeIgnoredPop()) return;
       if (document.querySelector("[data-call-screen-open]")) return;
       // an open dialog takes this Back itself (it closes)
       if ((window.__convoModalDepth || 0) > 0) return;
+      // Back while the "close this app?" question is showing answers it (Cancel), like any other dialog; pressing Back
+      // several times in a row therefore never leaves the app without being asked
+      if (exitOpenRef.current && !allowAppExitRef.current) {
+        setExitConfirmationOpen(false);
+        addExitGuard();
+        return;
+      }
       if (allowAppExitRef.current || event.state?.convoChat || event.state?.nicknamesDialog) return;
       if (selectedConversationRef.current?._id) {
         setUser("");
@@ -350,13 +356,19 @@ const Home = () => {
     // safety net: if history ever ends up on the bare first entry (no guard, no chat, no dialog on top), put the
     // exit guard back, otherwise the next Back press would close the app without asking
     const restoreGuard = () => {
-      setTimeout(() => {
-        if (allowAppExitRef.current || window.__convoBackPending) return;
+      // looks again while another history step is still on its way (checking only once could miss it)
+      const check = (attempt) => setTimeout(() => {
+        if (allowAppExitRef.current) return;
+        if (window.__convoBackPending) {
+          if (attempt < 8) check(attempt + 1);
+          return;
+        }
         const state = window.history.state || {};
         const layered = state.convoExitGuard || state.convoChat || state.dialogDepth || state.callScreen ||
           state.chatPreview || state.nicknamesDialog || state.nicknameEditor;
         if (!layered) addExitGuard();
-      }, 80);
+      }, attempt === 0 ? 80 : 150);
+      check(0);
     };
     // Chrome's back button skips history entries a page added before the person touched it. The guard added on
     // load is such an entry, so Back could slip past it and close the app silently. On the first tap, swap it
@@ -1443,10 +1455,24 @@ const Home = () => {
                 type="button"
                 className="confirmation-accept"
                 onClick={() => {
+                  // leave at once: step back over every guard entry (one Back used to remove only one of them, so the
+                  // app stayed open and the next presses closed it without asking), then close
                   allowAppExitRef.current = true;
                   setExitConfirmationOpen(false);
-                  window.close();
-                  window.history.back();
+                  let left = 10;
+                  const step = () => {
+                    const state = window.history.state || {};
+                    const layered = state.convoExitGuard || state.convoChat || state.dialogDepth || state.callScreen ||
+                      state.chatPreview || state.nicknamesDialog || state.nicknameEditor;
+                    if (!layered || left-- <= 0) {
+                      window.close();
+                      window.history.back();
+                      return;
+                    }
+                    window.history.back();
+                    setTimeout(step, 70);
+                  };
+                  step();
                 }}
               >
                 Close app

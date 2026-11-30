@@ -477,7 +477,10 @@ export default function CallControls({ conversation: conversationProp, currentUs
   // the microphone really in use (read from the live track), or the phone's default one; the list marks it and the
   // Audio button shows its icon
   const defaultInput = audioDevices.find((d) => d.kind === "audioinput" && d.deviceId === "default");
-  const selectedMicId = activeMicId ||
+  // what was chosen (by the person or by the route rule) counts first: the phone does not always report the same id
+  // back from the live track, and the button must show the choice straight away
+  const chosenMicId = audioInputId && microphones.some((d) => d.deviceId === audioInputId) ? audioInputId : "";
+  const selectedMicId = chosenMicId || activeMicId ||
     microphones.find((d) => defaultInput?.groupId && d.groupId === defaultInput.groupId)?.deviceId ||
     microphones[0]?.deviceId || "";
   const selectedMicKind = audioDeviceKind(microphones.find((d) => d.deviceId === selectedMicId)?.label);
@@ -2090,7 +2093,8 @@ export default function CallControls({ conversation: conversationProp, currentUs
                         type="button"
                         className={`call-round ${twoWayAudio
                           ? selectedMicKind === "speaker" ? "is-on" : ""
-                          : audioMenuOpen || selectedMicKind === "bluetooth" || selectedMicKind === "headset" ? "is-on" : ""}`}
+                          // with a list: white for the speaker, Bluetooth and headphones, dark only at the ear
+                          : audioMenuOpen || selectedMicKind !== "earpiece" ? "is-on" : ""}`}
                         onClick={() => {
                           if (twoWayAudio) {
                             // only the phone's speaker and earpiece: a tap switches between them, no list

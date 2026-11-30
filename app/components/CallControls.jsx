@@ -2116,11 +2116,13 @@ export default function CallControls({ conversation: conversationProp, currentUs
                         title={twoWayAudio ? "Speaker" : "Audio output"}
                       >
                         {(() => {
-                          const KindIcon = twoWayAudio ? FiVolume2 : audioKindIcon(selectedMicKind);
+                          // at the ear the button looks the same whether it was reached by the toggle or by the list
+                          // (the speaker icon, dark): same as WhatsApp; the list rows keep their own icons
+                          const KindIcon = twoWayAudio || selectedMicKind === "earpiece" ? FiVolume2 : audioKindIcon(selectedMicKind);
                           return <KindIcon />;
                         })()}
                       </button>
-                      <span>{twoWayAudio ? "Speaker" : AUDIO_KIND_NAME[selectedMicKind] || "Audio"}</span>
+                      <span>{twoWayAudio || selectedMicKind === "earpiece" ? "Speaker" : AUDIO_KIND_NAME[selectedMicKind] || "Audio"}</span>
                       {audioMenuOpen && !twoWayAudio && (
                         <div className="call-audio-menu" role="menu" aria-label="Audio device">
                           {microphones.length === 0 && <p className="call-audio-empty">No audio devices found.</p>}

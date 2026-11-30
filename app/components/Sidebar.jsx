@@ -7,6 +7,7 @@ import { IoNotificationsOutline } from "react-icons/io5";
 import { MdAdd } from "react-icons/md";
 import { toast } from "sonner";
 import { AuthContext } from "../contexts/AuthContext";
+import { UserContext } from "../contexts/UserContext";
 import { clearAuthProfile, getImageURL, socket_connection } from "../helpers/helper";
 import GroupCreateModal from "./GroupCreateModal";
 import ProfileModal from "./ProfileModal";
@@ -32,7 +33,10 @@ const Sidebar = ({
   const router = useRouter();
 
   // Calls/Archived behave like a dialog layer: phone Back returns to Chats instead of the exit prompt
-  useBackToClose(activeTab !== "chats", () => setActiveTab("chats"));
+  // While a chat is open over the tab, Back belongs to that chat (it closes it and you are back on the same tab);
+  // the tab layer only takes Back when no chat is open.
+  const { user: openChat } = useContext(UserContext);
+  useBackToClose(activeTab !== "chats" && !openChat?._id, () => setActiveTab("chats"));
 
   useEffect(() => {
     setSearch("");
@@ -319,7 +323,6 @@ const Sidebar = ({
       {activeTab === "calls" ? (
         <CallsTab
           setConversationLoading={setConversationLoading}
-          onOpenConversation={() => setActiveTab("chats")}
         />
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-4">

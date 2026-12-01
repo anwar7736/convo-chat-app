@@ -3,7 +3,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { FaVideo } from "react-icons/fa";
-import { FiUserPlus } from "react-icons/fi";
+import { FiMonitor, FiUserPlus } from "react-icons/fi";
 import useBackToClose, { afterHistorySettles, dropHistoryEntry } from "../helpers/useBackToClose";
 import { FiArrowLeft, FiBluetooth, FiCheck, FiHeadphones, FiMic, FiMicOff, FiPhone, FiPhoneOff, FiRefreshCw, FiSmartphone, FiVideo, FiVideoOff, FiVolume2 } from "react-icons/fi";
 import { MdAddIcCall } from "react-icons/md";
@@ -195,6 +195,13 @@ export default function CallControls({ conversation: conversationProp, currentUs
   const [cameraOff, setCameraOff] = useState(false);
   const [facingMode, setFacingMode] = useState("user");
   const [localVideoExpanded, setLocalVideoExpanded] = useState(false);
+  // screen sharing (computers only: phones' browsers cannot capture the screen)
+  const [screenSharing, setScreenSharing] = useState(false);
+  const screenTrackRef = useRef(null);
+  const cameraStashRef = useRef(null); // the camera track set aside while the screen is shared
+  const supportsScreenShare = typeof navigator !== "undefined" &&
+    typeof navigator.mediaDevices?.getDisplayMedia === "function" &&
+    !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
   // "add participant": pick people from the contact list to ring into the running call
   const [addPickerOpen, setAddPickerOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
@@ -274,6 +281,11 @@ export default function CallControls({ conversation: conversationProp, currentUs
     pendingCandidatesRef.current.clear();
     localStreamRef.current?.getTracks().forEach((track) => track.stop());
     localStreamRef.current = null;
+    screenTrackRef.current?.stop();
+    screenTrackRef.current = null;
+    cameraStashRef.current?.stop();
+    cameraStashRef.current = null;
+    setScreenSharing(false);
     callRef.current = null;
     setCall(null);
     setBusy(false);
@@ -741,6 +753,97 @@ export default function CallControls({ conversation: conversationProp, currentUs
       const nextCameraOff = kind === "video" ? !enabled : cameraOff;
       socket.emit("call:media-status", { callId: active.callId, muted: nextMuted, cameraOff: nextCameraOff });
     }
+  };
+
+  // Share your screen into the call (computers). It takes the place of the camera picture; stopping it (the browser's own
+  // "Stop sharing" bar too) brings the camera back, or removes the picture if the call had no camera.
+  const stopScreenShare = async () => {
+    const stream = localStreamRef.current;
+    const screenTrack = screenTrackRef.current;
+    if (!screenTrack) return;
+    screenTrackRef.current = null;
+    screenTrack.onended = null;
+    screenTrack.stop();
+    const cameraTrack = cameraStashRef.current && cameraStashRef.current.readyState === "live" ? cameraStashRef.current : null;
+    cameraStashRef.current = null;
+    if (stream) {
+      stream.removeTrack(screenTrack);
+      if (cameraTrack) stream.addTrack(cameraTrack);
+    }
+    for (const peer of peersRef.current.values()) {
+      const sender = peer.getSenders().find((item) => item.track === screenTrack || item.track?.kind === "video");
+      try { await sender?.replaceTrack(cameraTrack || null); } catch (error) { console.error("Unable to stop sharing:", error); }
+    }
+    setScreenSharing(false);
+    const noCamera = !cameraTrack;
+    if (noCamera) setCameraOff(true);
+    const active = callRef.current;
+    if (active) {
+      socket.emit("call:media-status", {
+        callId: active.callId,
+        muted: !stream?.getAudioTracks()[0]?.enabled,
+        cameraOff: noCamera ? true : !cameraTrack.enabled,
+      });
+    }
+    const element = document.getElementById("local-call-stream");
+    if (element && stream) element.srcObject = stream;
+  };
+
+  const startScreenShare = async () => {
+    const active = callRef.current;
+    const stream = localStreamRef.current;
+    if (!active || !stream || screenTrackRef.current) return;
+    let display;
+    try {
+      display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    } catch (error) {
+      if (error?.name !== "NotAllowedError") toast.error("Could not share the screen: " + (error.message || "unknown error"));
+      return; // the person cancelled the picker
+    }
+    const screenTrack = display.getVideoTracks()[0];
+    if (!screenTrack) return;
+    screenTrack.onended = () => { stopScreenShare(); };
+    screenTrackRef.current = screenTrack;
+    const cameraTrack = stream.getVideoTracks()[0] || null;
+    if (cameraTrack) {
+      stream.removeTrack(cameraTrack);
+      cameraStashRef.current = cameraTrack; // kept running (not stopped) so it can come back
+    }
+    stream.addTrack(screenTrack);
+    let needsOffer = false;
+    for (const peer of peersRef.current.values()) {
+      const sender = peer.getSenders().find((item) => item.track?.kind === "video" || (cameraTrack && item.track === cameraTrack));
+      if (sender) {
+        try { await sender.replaceTrack(screenTrack); } catch (error) { console.error("Unable to share the screen:", error); }
+      } else {
+        peer.addTrack(screenTrack, stream);
+        needsOffer = true;
+      }
+    }
+    if (needsOffer) {
+      // a voice call has no video yet: the other side gets it after a fresh offer / answer round
+      for (const [peerId, peer] of peersRef.current.entries()) {
+        if (peer.signalingState !== "stable") continue;
+        try {
+          const offer = await peer.createOffer();
+          await peer.setLocalDescription(offer);
+          socket.emit("call:signal", { callId: active.callId, to: peerId, signal: { description: peer.localDescription.toJSON() } });
+        } catch (error) {
+          console.error("Unable to share the screen:", error);
+        }
+      }
+      if (!active.isVideo) {
+        const upgraded = { ...callRef.current, isVideo: true };
+        callRef.current = upgraded;
+        setCall(upgraded);
+        await updateCallLog(upgraded.callId, "upgrade-video");
+      }
+    }
+    setScreenSharing(true);
+    setCameraOff(false);
+    socket.emit("call:media-status", { callId: active.callId, muted, cameraOff: false });
+    const element = document.getElementById("local-call-stream");
+    if (element) element.srcObject = stream;
   };
 
   // front <-> back camera during a video call
@@ -1947,7 +2050,7 @@ export default function CallControls({ conversation: conversationProp, currentUs
                 <video
                   id="local-call-stream"
                   ref={localVideoRef}
-                  className={`call-self-view ${facingMode === "user" && !cameraOff ? "is-mirrored" : ""} ${cameraOff ? "is-off" : ""} ${localVideoExpanded || selfPreview ? "is-expanded" : ""}`}
+                  className={`call-self-view ${facingMode === "user" && !cameraOff && !screenSharing ? "is-mirrored" : ""} ${cameraOff ? "is-off" : ""} ${localVideoExpanded || selfPreview ? "is-expanded" : ""}`}
                   style={{
                     ...(!localVideoExpanded && !selfPreview ? { translate: `${selfViewOffset.x}px ${selfViewOffset.y}px` } : {}),
                     ...(cameraOff ? { "--cam-off-photo": `url(${getImageURL(currentUser?.photo)})` } : {}),
@@ -2164,7 +2267,22 @@ export default function CallControls({ conversation: conversationProp, currentUs
                       </button>
                       <span>{muted ? "Unmute" : "Mute"}</span>
                     </div>
-                    {call.isVideo && !cameraOff && (
+                    {supportsScreenShare && call.mediaConnected && (
+                      <div className="call-action">
+                        <button
+                          type="button"
+                          className={`call-round ${screenSharing ? "is-on" : ""}`}
+                          aria-pressed={screenSharing}
+                          onClick={() => (screenSharing ? stopScreenShare() : startScreenShare())}
+                          aria-label={screenSharing ? "Stop sharing your screen" : "Share your screen"}
+                          title={screenSharing ? "Stop sharing your screen" : "Share your screen"}
+                        >
+                          <FiMonitor />
+                        </button>
+                        <span>{screenSharing ? "Stop" : "Share"}</span>
+                      </div>
+                    )}
+                    {call.isVideo && !cameraOff && !screenSharing && (
                       <div className="call-action">
                         <button type="button" className="call-round" onClick={flipCamera} aria-label="Switch camera">
                           <FiRefreshCw />

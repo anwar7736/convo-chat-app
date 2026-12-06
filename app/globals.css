@@ -1543,7 +1543,7 @@ form:has(> .print-container),
 }
 
 .call-screen.has-video.is-local-video-expanded .call-stage {
-  inset: max(84px, calc(env(safe-area-inset-top) + 70px)) 14px auto auto;
+  inset: max(112px, calc(env(safe-area-inset-top) + 98px)) 14px auto auto; /* same spot as .call-self-view, so swapping doesn't make the card jump */
   z-index: 20;
   width: clamp(96px, 26vw, 200px);
   aspect-ratio: 3 / 4;
